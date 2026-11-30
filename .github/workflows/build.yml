@@ -1,0 +1,112 @@
+name: build
+
+# Builds the container image of every service from its own Dockerfile.
+#   pull_request -> build only (proves the Dockerfiles still build), no AWS access
+#   push to main -> build and push to ECR, tag = full git commit SHA
+#
+# All five images always get the same tag, so one SHA describes one complete
+# version of the application. Unchanged layers come from the GitHub Actions
+# cache, so rebuilding a service nobody touched takes seconds.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/ui/**"
+      - "src/catalog/**"
+      - "src/cart/**"
+      - "src/checkout/**"
+      - "src/orders/**"
+      - ".github/workflows/build.yml"
+  pull_request:
+    paths:
+      - "src/ui/**"
+      - "src/catalog/**"
+      - "src/cart/**"
+      - "src/checkout/**"
+      - "src/orders/**"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ECR_PREFIX: retail-hovik
+
+jobs:
+  image:
+    name: ${{ matrix.service }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # lets the job request a GitHub OIDC token for AWS
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [ui, catalog, cart, checkout, orders]
+
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      IMAGE: ${{ vars.ECR_REGISTRY }}/retail-hovik/${{ matrix.service }}:${{ github.sha }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Log in to AWS (OIDC, role gha-retail-hovik-ecr-push)
+        if: env.PUSH == 'true'
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ECR_PUSH }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: build-${{ matrix.service }}-${{ github.run_id }}
+
+      - name: Log in to ECR
+        if: env.PUSH == 'true'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ECR tags are immutable, so a re-run for the same commit must not try to
+      # push again. If the image already exists we skip the build.
+      - name: Check if this commit is already in ECR
+        id: exists
+        if: env.PUSH == 'true'
+        run: |
+          if aws ecr describe-images \
+               --repository-name "$ECR_PREFIX/${{ matrix.service }}" \
+               --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$IMAGE already exists, skipping build"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.found != 'true'
+
+      - name: Build${{ env.PUSH == 'true' && ' and push' || '' }}
+        if: steps.exists.outputs.found != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: src/${{ matrix.service }}
+          platforms: linux/amd64
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ env.PUSH == 'true' && env.IMAGE || format('local/{0}:{1}', matrix.service, github.sha) }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
+          provenance: false # keeps one plain image manifest per tag in ECR
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ "$PUSH" = "true" ]; then
+            echo "- \`${{ matrix.service }}\` → \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- \`${{ matrix.service }}\` built (not pushed: pull request)" >> "$GITHUB_STEP_SUMMARY"
+          fi
