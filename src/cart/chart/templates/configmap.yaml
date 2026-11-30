@@ -16,4 +16,7 @@ data:
   RETAIL_CART_PERSISTENCE_DYNAMODB_CREATE_TABLE: "{{ .Values.app.persistence.dynamodb.createTable }}"
   {{- end }}
   {{- end }}
+  {{- with (dig "aws" "region" "" .Values.app) }}
+  AWS_REGION: {{ . | quote }}
+  {{- end }}
 {{- end }}

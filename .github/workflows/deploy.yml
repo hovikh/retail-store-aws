@@ -1,0 +1,81 @@
+name: deploy
+
+# Deploys the application to EKS with Helm.
+#   - after every successful "build" on main (new images)
+#   - on pushes that change only deployment config (values, umbrella chart)
+#   - by hand, optionally with a specific image tag (rollback = old tag)
+# Runs with role gha-retail-hovik-deploy: AWS side it can only describe the
+# cluster and read /retail-hovik/* in SSM; inside Kubernetes it can only edit
+# the "retail" namespace.
+
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - "deploy/**"
+      - "src/app/chart/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag (git SHA) to deploy. Empty = last built commit."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      vars.PLATFORM_ENABLED == 'true' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0 # deploy.sh looks up the last built commit in git history
+
+      # A push that changes services AND deploy config also triggers "build";
+      # that build's workflow_run will deploy, with images that exist by then.
+      - name: Skip if a build for this commit will deploy it
+        id: guard
+        run: |
+          last_built=$(git log -1 --format=%H -- src/ui src/catalog src/cart src/checkout src/orders .github/workflows/build.yml)
+          if [ "${{ github.event_name }}" = "push" ] && [ "$last_built" = "$GITHUB_SHA" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::this commit changes services, the build pipeline will trigger the deploy"
+          fi
+
+      - name: Log in to AWS (OIDC, role gha-retail-hovik-deploy)
+        if: steps.guard.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_DEPLOY }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: deploy-${{ github.run_id }}
+
+      - name: helm upgrade
+        if: steps.guard.outputs.skip != 'true'
+        shell: bash # explicit "bash" adds -o pipefail, so a failing deploy is not hidden by tee
+        run: deploy/deploy.sh "${{ inputs.tag }}" | tee deploy.log
+
+      - name: Summary
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          echo "### Deployed" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "image tag|store URL" deploy.log | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"

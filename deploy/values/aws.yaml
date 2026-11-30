@@ -1,0 +1,72 @@
+# Values for the umbrella chart src/app/chart when running on our AWS platform.
+# Endpoints, table/queue names and image tags are NOT here: deploy.sh reads them
+# from SSM (/retail-hovik/app-settings, written by Terraform) and passes them
+# with --set-string. Passwords never pass through the pipeline: they are in
+# the catalog-db / orders-db Secrets created by Terraform.
+
+cart:
+  fullnameOverride: carts
+  serviceAccount:
+    create: true
+    name: carts # EKS Pod Identity association -> role retail-hovik-carts
+  app:
+    persistence:
+      provider: dynamodb
+      dynamodb:
+        createTable: false # table is managed by Terraform
+
+catalog:
+  fullnameOverride: catalog
+  app:
+    persistence:
+      provider: mysql
+      database: catalog
+      secret:
+        create: false
+        name: catalog-db
+
+checkout:
+  fullnameOverride: checkout
+  app:
+    persistence:
+      provider: redis
+      redis:
+        tls: true # ElastiCache has in-transit encryption on
+    # The upstream umbrella values put this under checkout.retail.checkout.endpoints,
+    # which the checkout chart never reads, so checkout silently used a mock
+    # orders service. The chart reads app.endpoints.orders.
+    endpoints:
+      orders: http://orders:80
+
+orders:
+  fullnameOverride: orders
+  serviceAccount:
+    create: true
+    name: orders # EKS Pod Identity association -> role retail-hovik-orders
+  app:
+    persistence:
+      provider: postgres
+      database: orders
+      secret:
+        create: false
+        name: orders-db
+    messaging:
+      provider: sqs
+      rabbitmq:
+        secret:
+          create: false
+
+ui:
+  fullnameOverride: ui
+  app:
+    endpoints:
+      catalog: http://catalog:80
+      carts: http://carts:80
+      checkout: http://checkout:80
+      orders: http://orders:80
+  ingress:
+    enabled: true
+    className: alb # IngressClass created by Terraform, ALB run by EKS Auto Mode
+    annotations:
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/healthcheck-path: /actuator/health/liveness
