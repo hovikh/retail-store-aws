@@ -5,3 +5,9 @@
 tfplan
 crash.log
 crash.*.log
+
+# The root .gitignore (inherited from upstream) ignores these, but for our
+# stacks they belong in git: the lock file pins provider versions for CI,
+# and our tfvars hold only IDs, no secrets.
+!.terraform.lock.hcl
+!terraform.tfvars
