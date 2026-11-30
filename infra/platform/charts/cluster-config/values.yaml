@@ -1,0 +1,7 @@
+namespace: retail
+catalogDb:
+  username: ""
+  password: ""
+ordersDb:
+  username: ""
+  password: ""

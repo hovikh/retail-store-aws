@@ -1,0 +1,115 @@
+name: infra
+
+# Terraform for infra/platform (VPC, EKS, RDS, ElastiCache, DynamoDB, SQS, IAM).
+#   pull_request      -> plan with the read-only role, nothing changes
+#   push to main      -> plan + apply with the apply role
+#   manual "destroy"  -> remove the application, then terraform destroy
+#
+# Cost switch: the repository variable PLATFORM_ENABLED must be "true" for
+# apply to run. Set it to "false" (gh variable set PLATFORM_ENABLED --body false)
+# and run "destroy" to stop paying when nobody is working on the project.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/platform/**"
+      - ".github/workflows/infra.yml"
+  pull_request:
+    paths:
+      - "infra/platform/**"
+      - ".github/workflows/infra.yml"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "apply or destroy the platform"
+        type: choice
+        options: [apply, destroy]
+        default: apply
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-platform # never two terraform runs on the same state
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  WORKDIR: infra/platform
+
+jobs:
+  terraform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      IS_PR: ${{ github.event_name == 'pull_request' }}
+      ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || (github.event_name == 'pull_request' && 'plan' || 'apply') }}
+    defaults:
+      run:
+        working-directory: ${{ env.WORKDIR }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+          terraform_wrapper: false
+
+      - name: Log in to AWS (${{ env.IS_PR == 'true' && 'read-only plan role' || 'apply role' }})
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ env.IS_PR == 'true' && vars.AWS_ROLE_TF_PLAN || vars.AWS_ROLE_TF_APPLY }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: infra-${{ github.run_id }}
+          role-duration-seconds: ${{ env.IS_PR == 'true' && 3600 || 7200 }}
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive
+
+      - name: terraform init
+        run: terraform init
+
+      - name: terraform validate
+        run: terraform validate
+
+      - name: terraform plan
+        if: env.ACTION != 'destroy'
+        run: terraform plan -out tfplan
+
+      - name: terraform apply
+        if: env.ACTION == 'apply' && vars.PLATFORM_ENABLED == 'true'
+        run: terraform apply tfplan
+
+      - name: Apply skipped
+        if: env.ACTION == 'apply' && vars.PLATFORM_ENABLED != 'true'
+        run: echo "::notice::PLATFORM_ENABLED is not 'true', plan only (platform is switched off to save money)"
+
+      # The ALB and its security groups are created by Kubernetes, not by
+      # Terraform. They must be deleted before the VPC, so the application is
+      # removed first and we wait until its load balancer is gone.
+      - name: Remove application before destroy
+        if: env.ACTION == 'destroy'
+        run: |
+          CLUSTER=retail-hovik
+          if aws eks describe-cluster --name "$CLUSTER" >/dev/null 2>&1; then
+            aws eks update-kubeconfig --name "$CLUSTER"
+            for r in $(helm list -n retail -q); do helm uninstall "$r" -n retail --wait --timeout 10m; done
+            kubectl delete ingress --all -n retail --wait=true --timeout=10m || true
+            echo "waiting for load balancers of this VPC to disappear"
+            VPC=$(aws eks describe-cluster --name "$CLUSTER" --query cluster.resourcesVpcConfig.vpcId --output text)
+            for i in $(seq 1 30); do
+              n=$(aws elbv2 describe-load-balancers --query "length(LoadBalancers[?VpcId=='$VPC'])" --output text)
+              [ "$n" = "0" ] && break
+              sleep 20
+            done
+          fi
+
+      - name: terraform destroy
+        if: env.ACTION == 'destroy'
+        run: terraform destroy -auto-approve

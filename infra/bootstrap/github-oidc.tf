@@ -213,6 +213,11 @@ data "aws_iam_policy_document" "deploy" {
     actions   = ["eks:DescribeCluster"]
     resources = ["arn:aws:eks:${var.region}:${local.account_id}:cluster/${var.project}*"]
   }
+  statement {
+    sid       = "ReadAppSettings"
+    actions   = ["ssm:GetParameter"]
+    resources = ["arn:aws:ssm:${var.region}:${local.account_id}:parameter/${var.project}/*"]
+  }
 }
 
 resource "aws_iam_role_policy" "deploy" {

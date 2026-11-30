@@ -1,0 +1,5 @@
+apiVersion: v2
+name: cluster-config
+description: Cluster-wide objects for the retail store (namespace, IngressClass, DB credentials)
+type: application
+version: 0.1.0
