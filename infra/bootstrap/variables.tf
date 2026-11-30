@@ -16,6 +16,18 @@ variable "github_repo" {
   default     = "hovikh/retail-store-aws"
 }
 
+variable "github_owner_id" {
+  description = "Immutable numeric ID of the repository owner (gh api users/<owner> -q .id)"
+  type        = string
+  default     = "163982275"
+}
+
+variable "github_repo_id" {
+  description = "Immutable numeric ID of the repository (gh api repos/<owner>/<repo> -q .id)"
+  type        = string
+  default     = "1477522890"
+}
+
 variable "domain" {
   description = "Public hosted zone delegated to this account"
   type        = string

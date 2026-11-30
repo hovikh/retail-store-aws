@@ -5,10 +5,19 @@
 # the platform stack are "<project>-*". The apply role may manage only
 # "<project>-*" IAM objects, so CI can never edit its own permissions.
 
+# GitHub puts immutable numeric IDs into the OIDC "sub" claim:
+#   repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:refs/heads/main
+# Matching on the IDs (not only the names) means that if this repository were
+# ever deleted and someone re-created one with the same name, their workflows
+# still could not assume our roles.
+
 locals {
-  oidc_host = "token.actions.githubusercontent.com"
-  sub_main  = "repo:${var.github_repo}:ref:refs/heads/main"
-  sub_any   = "repo:${var.github_repo}:*"
+  oidc_host  = "token.actions.githubusercontent.com"
+  gh_owner   = split("/", var.github_repo)[0]
+  gh_name    = split("/", var.github_repo)[1]
+  sub_prefix = "repo:${local.gh_owner}@${var.github_owner_id}/${local.gh_name}@${var.github_repo_id}"
+  sub_main   = "${local.sub_prefix}:ref:refs/heads/main"
+  sub_any    = "${local.sub_prefix}:*"
 
   ecr_repo_arns = [for r in aws_ecr_repository.svc : r.arn]
 }
