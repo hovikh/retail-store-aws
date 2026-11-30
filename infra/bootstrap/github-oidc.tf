@@ -218,10 +218,39 @@ data "aws_iam_policy_document" "deploy" {
     actions   = ["ssm:GetParameter"]
     resources = ["arn:aws:ssm:${var.region}:${local.account_id}:parameter/${var.project}/*"]
   }
+
+  # The ALB is created by Kubernetes, so its DNS name is known only after the
+  # deploy. The deploy then points retail.wandai.am at it. It may only UPSERT
+  # an A record with exactly that name, in our zone.
+  statement {
+    sid       = "FindAlb"
+    actions   = ["elasticloadbalancing:DescribeLoadBalancers"]
+    resources = ["*"] # Describe* calls do not support resource-level permissions
+  }
+  statement {
+    sid       = "AliasRecordForStore"
+    actions   = ["route53:ChangeResourceRecordSets"]
+    resources = [aws_route53_zone.main.arn]
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
+      values   = [lower(var.domain)]
+    }
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsRecordTypes"
+      values   = ["A"]
+    }
+    condition {
+      test     = "ForAllValues:StringEquals"
+      variable = "route53:ChangeResourceRecordSetsActions"
+      values   = ["UPSERT"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "deploy" {
-  name   = "eks-describe"
+  name   = "deploy"
   role   = aws_iam_role.deploy.id
   policy = data.aws_iam_policy_document.deploy.json
 }

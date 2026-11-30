@@ -1,5 +1,5 @@
 # The zone was created by hand first, because its NS records had to be added
-# to the parent zone (wandai.am, managed in cPanel) for delegation. Importing it
+# to the parent zone (wandai.am, DNS hosted at the registrar name.am) for delegation. Importing it
 # (instead of creating it) keeps those NS records stable. prevent_destroy
 # guards against losing them.
 

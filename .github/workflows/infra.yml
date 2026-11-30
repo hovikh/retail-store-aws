@@ -109,6 +109,17 @@ jobs:
               sleep 20
             done
           fi
+          # deploy.sh pointed the domain at the ALB; remove that record so it
+          # does not point at a load balancer that no longer exists
+          D=$(aws ssm get-parameter --name /retail-hovik/domain --query Parameter.Value --output text)
+          DOMAIN=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["domain"])' "$D")
+          ZONE=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["hostedZoneId"])' "$D")
+          REC=$(aws route53 list-resource-record-sets --hosted-zone-id "$ZONE" \
+            --query "ResourceRecordSets[?Name=='$DOMAIN.' && Type=='A'] | [0]" --output json)
+          if [ "$REC" != "null" ]; then
+            aws route53 change-resource-record-sets --hosted-zone-id "$ZONE" \
+              --change-batch "{\"Changes\":[{\"Action\":\"DELETE\",\"ResourceRecordSet\":$REC}]}"
+          fi
 
       - name: terraform destroy
         if: env.ACTION == 'destroy'
